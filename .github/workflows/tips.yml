@@ -2,7 +2,7 @@ name: Send Bundesliga tips
 
 on:
   schedule:
-    - cron: "*/10 * * * *"   # every 10 min; the script only acts 8-35 min before a kickoff
+    - cron: "3-59/10 * * * *"   # every 10 min at :03,:13,... (round minutes are delayed most by GitHub)
   workflow_dispatch:
     inputs:
       mode:
