@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "run = normal run, test = send a test message, demo = preview the next kickoff with real odds, nothing sent"
+        description: "run = normal run, test = send a test message, demo = preview the next kickoff with real odds, nothing sent, scheduled = used by the external timer"
         default: run
         type: choice
-        options: [run, test, demo]
+        options: [run, test, demo, scheduled]
 
 permissions:
   contents: write   # to commit state/sent.json (avoids double messages)
@@ -39,6 +39,7 @@ jobs:
           case "${{ inputs.mode || 'run' }}" in
             test) python -m tipper.main --test-message ;;
             demo) python -m tipper.main --next --dry-run ;;
+            scheduled) python -m tipper.main ;;
             *)    if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
                     # started by hand: tip everything kicking off in the next 90 minutes
                     LEAD_MIN=0 LEAD_MAX=90 python -m tipper.main
