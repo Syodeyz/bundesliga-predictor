@@ -1,18 +1,28 @@
 # Bundesliga Tippspiel bot
 
-Sends a score tip for every Bundesliga match about 25–35 minutes before kickoff
+Sends a score tip for every Bundesliga match about 20–30 minutes before kickoff
 (after lineups are out) to a Telegram group, optimised for CHECK24 Tippspiel
-scoring (4 exact / 3 goal difference / 2 winner).
+scoring (4 exact / 3 goal difference / 2 winner). About 19 and 9 minutes before
+kickoff it re-checks the odds and sends a 🔄 UPDATE if the best tip clearly changed.
 
 ## How it picks the tip
-1. Reads the latest bookmaker odds (1X2 and over/under 2.5) shortly before kickoff.
-   Odds at that point already include lineup news and are the best public forecast.
+1. Reads the latest odds (1X2 and over/under 2.5) shortly before kickoff: the average
+   of Pinnacle and Betfair Exchange, the two sharpest sources (median of all
+   bookmakers if neither is available). Odds at that point already include lineup news.
 2. Removes the bookmaker margin and fits a Dixon-Coles score model, which gives a
    probability for every score.
 3. Picks the tip with the **highest expected points** under CHECK24 rules. This is
    not the same as the most likely score.
 
-Runs free on GitHub Actions every 10 minutes. It only does real work when a kickoff is near.
+## When messages arrive
+| Time before kickoff | What happens |
+|---|---|
+| ~29 min | First tip for each match (one message per kickoff time) |
+| ~19 and ~9 min | Fresh odds. 🔄 UPDATE only if the best tip changes and the new one is worth ≥ 0.03 more expected points, or a 1/X/2 probability moved ≥ 8 percentage points (then: "tip stays") |
+| < 5 min | Nothing more is sent |
+
+Runs free on GitHub Actions, started every 10 minutes by cron-job.org (GitHub's own
+scheduler was too unreliable). Odds credits: up to 6 per kickoff time, about 170–220 a month.
 
 ## One-time setup (about 15 minutes)
 
@@ -26,8 +36,7 @@ Runs free on GitHub Actions every 10 minutes. It only does real work when a kick
    `"chat":{"id":-100...}`. That negative number is the **chat id**.
 
 ### 2. Odds API key (free)
-Sign up at https://the-odds-api.com (free plan, 500 credits/month). The bot uses
-about 2 credits per kickoff slot, roughly 40–60 per month.
+Sign up at https://the-odds-api.com (free plan, 500 credits/month).
 
 ### 3. GitHub
 1. Create a **public** repository (public = unlimited free Actions minutes).
@@ -44,6 +53,17 @@ about 2 credits per kickoff slot, roughly 40–60 per month.
 6. Actions → **Backtest strategies** → Run workflow. The report shows how many
    points per match each strategy would have scored in past seasons.
 
+### 4. Timer (cron-job.org)
+1. GitHub → Settings → Developer settings → Fine-grained token: only this repo,
+   permission **Actions: Read and write**.
+2. cron-job.org → Create cronjob, every 10 minutes, `POST` to
+   `https://api.github.com/repos/<owner>/<repo>/actions/workflows/tips.yml/dispatches`
+   with headers `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`,
+   `Content-Type: application/json` and body `{"ref":"main","inputs":{"mode":"scheduled"}}`.
+   A test run returns status 204.
+
+A manual run (mode `run`) tips every match starting in the next 55 minutes.
+
 ## Run locally
 ```
 python -m venv .venv
@@ -53,8 +73,8 @@ python -m venv .venv
 ```
 
 ## Notes
-- GitHub's scheduler can start runs a few minutes late. The 8–35 minute window
-  absorbs that. Change it with the `LEAD_MIN` / `LEAD_MAX` env vars in the workflow.
-- `state/sent.json` records sent matches so nobody gets a tip twice. The bot also
-  commits a monthly heartbeat so GitHub doesn't pause the schedule over the summer break.
+- The window is set with the `LEAD_MIN` / `LEAD_MAX` env vars (default 5 / 30 minutes).
+  Update thresholds are `MIN_GAIN` and `SWING` in `tipper/main.py`.
+- `state/sent.json` records the tip and probabilities sent for each match, so nobody
+  gets a tip twice and updates are compared with what you actually received.
 - If no odds can be fetched, the message says **⚠️ NO ODDS** and you should tip manually.

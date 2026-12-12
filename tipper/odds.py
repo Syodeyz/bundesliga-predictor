@@ -19,6 +19,9 @@ from .model import devig
 
 URL = "https://api.the-odds-api.com/v4/sports/soccer_germany_bundesliga/odds"
 SHARP = "pinnacle"  # sharpest bookmaker; used when available
+EXCHANGE = "betfair_ex_eu"  # Betfair Exchange: the other sharp price source
+SHARP_SOURCES = {SHARP: "Pinnacle", EXCHANGE: "Betfair Exchange"}
+MAX_EXCHANGE_OVERROUND = 1.05  # ignore the exchange when its market is too thin
 
 
 @dataclass
@@ -76,29 +79,35 @@ def find_event(match: Match, events: list[dict]) -> dict | None:
 
 
 def market_odds(ev: dict) -> MarketOdds | None:
-    """Fair probabilities: Pinnacle if present, else median over bookmakers."""
+    """Fair probabilities: mean of Pinnacle and Betfair Exchange if present, else median over all."""
     h2h, over = {}, {}
     for bm in ev.get("bookmakers", []):
         for mk in bm.get("markets", []):
             if mk["key"] == "h2h":
                 prices = {o["name"]: o["price"] for o in mk["outcomes"]}
                 try:
-                    h2h[bm["key"]] = devig(prices[ev["home_team"]], prices["Draw"], prices[ev["away_team"]])
+                    trio = (prices[ev["home_team"]], prices["Draw"], prices[ev["away_team"]])
                 except KeyError:
-                    pass
+                    continue
+                if bm["key"] == EXCHANGE and sum(1 / o for o in trio) > MAX_EXCHANGE_OVERROUND:
+                    continue
+                h2h[bm["key"]] = devig(*trio)
             elif mk["key"] == "totals":
                 pr = {o["name"]: o["price"] for o in mk["outcomes"] if o.get("point") == 2.5}
                 if "Over" in pr and "Under" in pr:
                     over[bm["key"]] = devig(pr["Over"], pr["Under"])[0]
     if not h2h:
         return None
-    if SHARP in h2h:
-        ph, pd, pa = h2h[SHARP]
-        src = "Pinnacle"
+    sharp = [k for k in SHARP_SOURCES if k in h2h]
+    if sharp:  # average of Pinnacle and Betfair Exchange (whichever are present)
+        ph, pd, pa = (sum(h2h[k][i] for k in sharp) / len(sharp) for i in range(3))
+        src = " + ".join(SHARP_SOURCES[k] for k in sharp)
     else:
         ph, pd, pa = (statistics.median(p[i] for p in h2h.values()) for i in range(3))
         tot = ph + pd + pa
         ph, pd, pa = ph / tot, pd / tot, pa / tot
         src = f"median of {len(h2h)} bookmakers"
-    po = over.get(SHARP) if SHARP in over else (statistics.median(over.values()) if over else None)
+    sharp_over = [over[k] for k in SHARP_SOURCES if k in over]
+    po = (sum(sharp_over) / len(sharp_over) if sharp_over
+          else statistics.median(over.values()) if over else None)
     return MarketOdds(ph, pd, pa, po, src)

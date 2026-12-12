@@ -1,8 +1,8 @@
 name: Send Bundesliga tips
 
 on:
-  schedule:
-    - cron: "3-59/10 * * * *"   # every 10 min at :03,:13,... (round minutes are delayed most by GitHub)
+  # triggered every 10 minutes by cron-job.org (mode "scheduled"); GitHub's own
+  # schedule proved unreliable for this repo, so it is not used
   workflow_dispatch:
     inputs:
       mode:
@@ -24,6 +24,10 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Get latest state (another run may have just saved it)
+        run: git pull --ff-only origin main
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -40,12 +44,8 @@ jobs:
             test) python -m tipper.main --test-message ;;
             demo) python -m tipper.main --next --dry-run ;;
             scheduled) python -m tipper.main ;;
-            *)    if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-                    # started by hand: tip everything kicking off in the next 55 minutes
-                    LEAD_MIN=0 LEAD_MAX=55 python -m tipper.main
-                  else
-                    python -m tipper.main
-                  fi ;;
+            *)    # started by hand: tip everything kicking off in the next 55 minutes
+                  LEAD_MIN=0 LEAD_MAX=55 python -m tipper.main ;;
           esac
       - name: Save state
         run: |

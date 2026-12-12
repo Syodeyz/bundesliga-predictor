@@ -132,6 +132,13 @@ def best_tip(m: np.ndarray, max_tip_goals: int = 5) -> Tip:
                runner_up=(int(rh), int(ra), float(ev[rh, ra])))
 
 
+def analyse(p_home: float, p_draw: float, p_away: float,
+            p_over: float | None = None) -> tuple[Tip, np.ndarray]:
+    """Best tip plus the expected-points table EV[tip_h, tip_a] from fair probabilities."""
+    m = score_matrix(*fit(p_home, p_draw, p_away, p_over))
+    return best_tip(m), expected_points_table(m)
+
+
 def tip_from_odds(odd_home: float, odd_draw: float, odd_away: float,
                   odd_over: float | None = None, odd_under: float | None = None) -> Tip:
     ph, pd, pa = devig(odd_home, odd_draw, odd_away)
