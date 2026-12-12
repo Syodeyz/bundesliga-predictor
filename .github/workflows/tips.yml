@@ -41,8 +41,8 @@ jobs:
             demo) python -m tipper.main --next --dry-run ;;
             scheduled) python -m tipper.main ;;
             *)    if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-                    # started by hand: tip everything kicking off in the next 90 minutes
-                    LEAD_MIN=0 LEAD_MAX=90 python -m tipper.main
+                    # started by hand: tip everything kicking off in the next 55 minutes
+                    LEAD_MIN=0 LEAD_MAX=55 python -m tipper.main
                   else
                     python -m tipper.main
                   fi ;;
