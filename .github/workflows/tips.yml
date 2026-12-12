@@ -39,7 +39,12 @@ jobs:
           case "${{ inputs.mode || 'run' }}" in
             test) python -m tipper.main --test-message ;;
             demo) python -m tipper.main --next --dry-run ;;
-            *)    python -m tipper.main ;;
+            *)    if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+                    # started by hand: tip everything kicking off in the next 90 minutes
+                    LEAD_MIN=0 LEAD_MAX=90 python -m tipper.main
+                  else
+                    python -m tipper.main
+                  fi ;;
           esac
       - name: Save state
         run: |
