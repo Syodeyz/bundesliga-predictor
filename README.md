@@ -17,7 +17,7 @@ kickoff it re-checks the odds and sends a 🔄 UPDATE if the best tip clearly ch
 ## When messages arrive
 | Time before kickoff | What happens |
 |---|---|
-| ~29 min | First tip for each match (one message per kickoff time) |
+| ~29 min | First tip for each match (one message per kickoff time): aligned list of tips, "or x:y" when a second score is almost as good, ⚖️ for close games, details folded away |
 | ~19 and ~9 min | Fresh odds. 🔄 UPDATE only if the best tip changes and the new one is worth ≥ 0.03 more expected points, or a 1/X/2 probability moved ≥ 8 percentage points (then: "tip stays") |
 | < 5 min | Nothing more is sent |
 | After the week's last game | 📊 Weekly review (calendar week): tip vs. result and points per game, week total, expected points, the "favourite wins 2:1" comparison, effect of late updates, season total |
@@ -59,8 +59,8 @@ Sign up at https://the-odds-api.com (free plan, 500 credits/month).
    - `ODDS_API_KEY` = your Odds API key
    - optional `CALLMEBOT_RECIPIENTS` = `+49170...:apikey,+49151...:apikey` (WhatsApp via CallMeBot)
 4. Actions tab → enable workflows.
-5. Actions → **Send Bundesliga tips** → Run workflow → mode `test`. You should get a
-   message in the group.
+5. Actions → **Send Bundesliga tips** → Run workflow → mode `test`. You should get a hello and a layout preview (invented odds)
+   in the group.
 6. Actions → **Backtest strategies** → Run workflow. The report shows how many
    points per match each strategy would have scored in past seasons.
 

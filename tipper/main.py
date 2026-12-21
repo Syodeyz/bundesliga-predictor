@@ -32,7 +32,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import fixtures, notify, odds, planner, review
+from . import fixtures, fmt, notify, odds, planner, review
 from .model import analyse
 from .timing import week_key
 
@@ -67,27 +67,30 @@ def save_state(state: dict) -> None:
 
 
 # ---------------------------------------------------------------- formatting
-def pct(p: float) -> str:
-    return f"{round(p * 100)}%"
-
-
-def probs(p) -> str:
-    return f"1 {pct(p[0])} · X {pct(p[1])} · 2 {pct(p[2])}"
-
-
-def header(kickoff: datetime, matchday: str, update: bool) -> str:
+def header(kickoff: datetime, matchday: str) -> str:
     local = kickoff.astimezone(BERLIN)
-    tag = "🔄 <b>UPDATE</b> · " if update else "⚽ "
-    return f"{tag}<b>Bundesliga · {matchday} · {local:%a %d.%m. %H:%M}</b>"
+    return f"⚽ <b>{local:%a %d.%m. · %H:%M}</b> · {matchday}"
 
 
-def first_tip_line(m: fixtures.Match, tip) -> str:
-    line = (f"{m.home_short} – {m.away_short}:  <b>{tip.score}</b>\n"
-            f"   {probs((tip.p_home, tip.p_draw, tip.p_away))}"
-            f" · Ø goals {tip.lam_home:.1f}–{tip.lam_away:.1f} · exp. {tip.expected_points:.2f} pts")
-    if tip.runner_up and tip.expected_points - tip.runner_up[2] < MIN_GAIN:
-        line += f"\n   (almost as good: {tip.runner_up[0]}:{tip.runner_up[1]})"
-    return line
+def tip_message(kickoff: datetime, items: list, footer: str) -> str:
+    """items: (match, tip, odds). Aligned tips on top, details folded away."""
+    rows, info = [], ["<b>Details</b>"]
+    for m, tip, mo in items:
+        note = []
+        if tip.runner_up and tip.expected_points - tip.runner_up[2] < MIN_GAIN:
+            note.append(f"or {tip.runner_up[0]}:{tip.runner_up[1]}")
+        if max(tip.p_home, tip.p_draw, tip.p_away) < fmt.CLOSE:
+            note.append("⚖️")
+        rows.append((m.home_short, m.away_short, tip.score, " ".join(note)))
+        info += ["", f"<b>{m.home_short} – {m.away_short}</b>",
+                 fmt.outcomes((tip.p_home, tip.p_draw, tip.p_away)),
+                 f"Goals expected {tip.lam_home:.1f} : {tip.lam_away:.1f} · {tip.expected_points:.2f} pts"]
+    out = [header(kickoff, items[0][0].matchday), "", fmt.pre(fmt.tip_rows(rows))]
+    if any(mo is FALLBACK for _, _, mo in items):
+        out.append("⚠️ <b>No odds</b> for some games: league-average guess, check manually")
+    if any(fmt.CLOSE > max(t.p_home, t.p_draw, t.p_away) for _, t, _ in items):
+        out.append("⚖️ = close game")
+    return "\n".join(out + [fmt.details(info + ["", footer])])
 
 
 def demo_odds(m: fixtures.Match) -> odds.MarketOdds:
@@ -193,19 +196,19 @@ def run(now: datetime, dry_run: bool, demo: bool) -> int:
     for m in new:
         groups[m.kickoff].append(m)
     for kickoff, group in sorted(groups.items()):
-        lines, sources, entries = [], set(), {}
+        items, sources, entries = [], set(), {}
         for m in group:
             mo = src.get(m) or FALLBACK
             tip, _ = analyse(mo.p_home, mo.p_draw, mo.p_away, mo.p_over)
             sources.add(mo.source)
-            lines.append(first_tip_line(m, tip))
+            items.append((m, tip, mo))
             entries[str(m.id)] = {
                 "at": now.isoformat(timespec="minutes"), "checked": now.isoformat(timespec="minutes"),
                 "tip": [tip.home_goals, tip.away_goals], "first_tip": [tip.home_goals, tip.away_goals],
                 "exp": round(tip.expected_points, 4),
                 "p": [round(tip.p_home, 4), round(tip.p_draw, 4), round(tip.p_away, 4)],
                 "fallback": mo is FALLBACK}
-        text = "\n".join([header(kickoff, group[0].matchday, False), "", *lines, "", src.footer(sources)])
+        text = tip_message(kickoff, items, src.footer(sources))
         if deliver(text, dry_run):
             sent.update(entries)
             changed = True
@@ -223,16 +226,17 @@ def run(now: datetime, dry_run: bool, demo: bool) -> int:
             new_p = [tip.p_home, tip.p_draw, tip.p_away]
             moved = max(abs(a - b) for a, b in zip(new_p, entry["p"]))
             gain = tip.expected_points - ev[old_h, old_a]
-            name = f"{m.home_short} – {m.away_short}"
+            name = f"<b>{m.home_short} – {m.away_short}</b>"
+            same = (tip.home_goals, tip.away_goals) == (old_h, old_a)
             if entry.get("fallback"):
-                line = (f"{name}:  <b>{tip.score}</b>  (now with real odds, earlier tip was {old_h}:{old_a})\n"
-                        f"   {probs(new_p)}")
-            elif (tip.home_goals, tip.away_goals) != (old_h, old_a) and gain >= MIN_GAIN:
-                line = (f"{name}:  <s>{old_h}:{old_a}</s> → <b>{tip.score}</b>\n"
-                        f"   now {probs(new_p)} (was {probs(entry['p'])})")
+                change = f"keep <b>{tip.score}</b>" if same else f"<s>{old_h}:{old_a}</s> ➜ <b>{tip.score}</b>"
+                line = f"{name}   {change}\nNow based on real odds: {fmt.outcomes(new_p)}"
+            elif not same and gain >= MIN_GAIN:
+                line = (f"{name}   <s>{old_h}:{old_a}</s> ➜ <b>{tip.score}</b>\n"
+                        f"{fmt.move(new_p, entry['p'], (tip.home_goals, tip.away_goals))}")
             elif moved >= SWING:
-                line = (f"ℹ️ {name}: odds moved, now {probs(new_p)} (was {probs(entry['p'])}),"
-                        f" tip stays <b>{old_h}:{old_a}</b>")
+                line = (f"ℹ️ {name}: keep <b>{old_h}:{old_a}</b> · "
+                        f"{fmt.move(new_p, entry['p'])}")
                 entry["p"] = [round(x, 4) for x in new_p]
             if line and not line.startswith("ℹ️"):
                 entry.setdefault("first_tip", [old_h, old_a])
@@ -247,8 +251,10 @@ def run(now: datetime, dry_run: bool, demo: bool) -> int:
         ok = True
         if lines:
             sources = {s for _, line, _, s in items if line}
-            text = "\n".join([header(kickoff, items[0][0].matchday, True), "", *lines, "",
-                              src.footer(sources)])
+            when = f"{kickoff.astimezone(BERLIN):%H:%M}"
+            top = (f"🔄 <b>CHANGE YOUR TIP</b> · {when} games" if any(not x.startswith("ℹ️") for x in lines)
+                   else f"ℹ️ <b>Odds moved</b> · {when} games, tips stay")
+            text = "\n".join([top, "", "\n\n".join(lines), "", src.footer(sources)])
             ok = deliver(text, dry_run)
         for m, line, entry, _ in items:
             if ok or not line:
@@ -324,6 +330,20 @@ def run_plan(now: datetime, dry_run: bool) -> int:
     return 0
 
 
+def preview(now: datetime, dry_run: bool) -> bool:
+    """Layout preview: the next kickoff time with invented odds."""
+    upcoming = [m for m in fixtures.get_matches(now) if not m.finished and m.kickoff > now]
+    if not upcoming:
+        return True
+    ko = min(m.kickoff for m in upcoming)
+    items = []
+    for m in (m for m in upcoming if m.kickoff == ko):
+        mo = demo_odds(m)
+        items.append((m, analyse(mo.p_home, mo.p_draw, mo.p_away, mo.p_over)[0], mo))
+    text = tip_message(ko, items, "<i>Odds: invented for this preview</i>")
+    return deliver("👀 <b>PREVIEW</b> · invented odds, not a real tip\n\n" + text, dry_run)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
@@ -335,8 +355,8 @@ def main() -> int:
     ap.add_argument("--review", nargs="?", const="latest", help="send the review of a week now, e.g. 2026-W51")
     a = ap.parse_args()
     if a.test_message:
-        ok = deliver("✅ Bundesliga tip bot is connected. Tips arrive ~20–30 min before each kickoff.", False)
-        return 0 if ok else 1
+        ok = deliver("✅ Bundesliga tip bot is connected. Tips arrive ~20–30 min before each kickoff.", a.dry_run)
+        return 0 if ok and preview(datetime.now(timezone.utc), a.dry_run) else 1
     now = (datetime.fromisoformat(a.now.replace("Z", "+00:00")) if a.now
            else datetime.now(timezone.utc))
     if a.plan:

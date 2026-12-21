@@ -187,9 +187,15 @@ def summary(res: PlanResult, matches: list[Match], now: datetime) -> str:
     soon = sorted({m.kickoff for m in matches if not m.finished and now < m.kickoff <= now + HORIZON})
     lines = ["🗓 <b>Timer planned</b>", ""]
     if soon:
-        lines.append("Tips for kickoffs: " + ", ".join(f"{k.astimezone(BERLIN):%a %d.%m. %H:%M}" for k in soon))
-        for week, t in sorted(res.reviews.items()):
-            lines.append(f"Review KW {week.split('-W')[1]}: from {t:%a %d.%m. %H:%M}")
+        days = defaultdict(list)
+        for k in soon:
+            k = k.astimezone(BERLIN)
+            days[k.date()].append(f"{k:%H:%M}")
+        for week, t in res.reviews.items():
+            days[t.date()].append(f"📊 ~{t:%H:%M}")
+        for day, items in sorted(days.items()):
+            lines.append(f"<b>{day:%a %d.%m.}</b>  " + " · ".join(items))
+        lines += ["", "Tips ~30 min before each kickoff · 📊 = weekly review"]
     else:
         upcoming = [m.kickoff for m in matches if not m.finished and m.kickoff > now]
         nxt = f"{min(upcoming).astimezone(BERLIN):%a %d.%m. %H:%M}" if upcoming else "not scheduled yet"
