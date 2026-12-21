@@ -1,15 +1,16 @@
 name: Send Bundesliga tips
 
 on:
-  # Triggered by cron-job.org (mode "scheduled"); GitHub's own schedule proved
-  # unreliable for this repo, so it is not used.
+  # Triggered by cron-job.org jobs the bot books itself from the fixture list
+  # (mode "scheduled" before kickoffs and after the week's last game, mode "plan"
+  # Mon+Thu 09:00). GitHub's own schedule proved unreliable, so it is not used.
   workflow_dispatch:
     inputs:
       mode:
-        description: "run = tip matches in the next 55 min, test = test message, demo = preview next kickoff (nothing sent), review = send last week's review now, scheduled = used by the timer"
+        description: "run = tip matches in the next 55 min, test = test message, demo = preview next kickoff (nothing sent), review = send last week's review now, plan = book the timer runs for the next days, scheduled = used by the timer"
         default: run
         type: choice
-        options: [run, test, demo, review, scheduled]
+        options: [run, test, demo, review, plan, scheduled]
 
 permissions:
   contents: write   # to commit state/sent.json (avoids double messages)
@@ -18,15 +19,10 @@ concurrency:
   group: tips
   cancel-in-progress: false
 
-env:
-  # Keep identical to the cron-job.org schedule (time zone Europe/Berlin).
-  # The bot warns in Telegram about kickoffs this schedule would miss.
-  CRON_SCHEDULE: "0,10,20 13-23 * * 0,2,3,5,6"
-
 jobs:
   tips:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -59,11 +55,13 @@ jobs:
           TELEGRAM_CHAT_IDS: ${{ secrets.TELEGRAM_CHAT_IDS }}
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           CALLMEBOT_RECIPIENTS: ${{ secrets.CALLMEBOT_RECIPIENTS }}
+          CRONJOB_API_KEY: ${{ secrets.CRONJOB_API_KEY }}
         run: |
           case "${{ inputs.mode || 'run' }}" in
             test)      python -m tipper.main --test-message ;;
             demo)      python -m tipper.main --next --dry-run ;;
             review)    python -m tipper.main --review ;;
+            plan)      python -m tipper.main --plan ;;
             scheduled) python -m tipper.main ;;
             *)         # started by hand: tip everything kicking off in the next 55 minutes
                        LEAD_MIN=0 LEAD_MAX=55 python -m tipper.main ;;

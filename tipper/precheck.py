@@ -16,13 +16,13 @@ URL = "https://api.openligadb.de/getmatchdata/bl1/{season}"
 
 
 def reason(now: datetime) -> str | None:
-    from .timing import covered, week_key  # inside: an import problem must also fail open
+    from .timing import week_key  # inside: an import problem must also fail open
 
     season = now.year if now.month >= 7 else now.year - 1
     with urllib.request.urlopen(URL.format(season=season), timeout=30) as r:
         raw = json.load(r)
     state = json.loads(STATE_FILE.read_text(encoding="utf-8")) if STATE_FILE.exists() else {}
-    reviews, warned = state.get("reviews", {}), state.get("warned", {})
+    reviews = state.get("reviews", {})
 
     games = []
     for m in raw:
@@ -37,9 +37,6 @@ def reason(now: datetime) -> str | None:
     for week in recent - set(reviews):
         if all(res for _, ko, _, res in games if week_key(ko) == week):
             return f"review due ({week})"
-    for mid, ko, fin, _ in games:
-        if not fin and timedelta(0) < ko - now <= timedelta(days=8) and str(mid) not in warned and not covered(ko):
-            return f"kickoff outside schedule (match {mid})"
     return None
 
 

@@ -1,4 +1,4 @@
-"""Triggered every 10 minutes (cron-job.org) or by hand.
+"""Triggered by cron-job.org jobs the bot books itself (see planner.py), or by hand.
 
 - First tip: when a match kicks off within LEAD_MAX minutes (default 30).
 - Re-check: later runs fetch fresh odds for matches already tipped and send an
@@ -10,12 +10,14 @@ Environment:
   ODDS_API_KEY
   CALLMEBOT_RECIPIENTS  optional, "+4917...:apikey,+4915...:apikey"
   LEAD_MIN / LEAD_MAX   optional window in minutes before kickoff (default 5 / 30)
+  CRONJOB_API_KEY       cron-job.org API key, for --plan
 
 CLI:
   python -m tipper.main --dry-run           print instead of sending, keep state
   python -m tipper.main --now 2026-12-12T14:00:00Z --dry-run   simulate a time
   python -m tipper.main --next --demo --dry-run   invented odds (no API key needed)
   python -m tipper.main --test-message      send a hello to check the setup
+  python -m tipper.main --plan [--dry-run]  book the timer runs for the next days
 """
 from __future__ import annotations
 
@@ -30,9 +32,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import fixtures, notify, odds, review
+from . import fixtures, notify, odds, planner, review
 from .model import analyse
-from .timing import covered, week_key
+from .timing import week_key
 
 STATE_FILE = Path(__file__).resolve().parent.parent / "state" / "sent.json"
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -43,7 +45,6 @@ MIN_GAIN = 0.03      # switch the tip only if the new one is worth this many mor
 SWING = 0.08         # report a 1/X/2 probability move of 8 percentage points or more
 RECHECK_GAP = timedelta(minutes=6)  # don't re-check the same match twice within this time
 REVIEW_LOOKBACK = timedelta(days=4)  # review a week only if its games ended this recently
-WARN_AHEAD = timedelta(days=8)       # warn about kickoffs the timer will miss this far ahead
 
 
 # ---------------------------------------------------------------- state
@@ -51,8 +52,8 @@ def load_state() -> dict:
     state = json.loads(STATE_FILE.read_text(encoding="utf-8")) if STATE_FILE.exists() else {}
     state.setdefault("sent", {})
     state.setdefault("reviews", {})   # calendar week -> when the review was sent
-    state.setdefault("warned", {})    # match id -> when the "not covered" warning was sent
-    state.pop("heartbeat", None)      # no longer needed (no GitHub schedule)
+    for old in ("heartbeat", "warned"):  # no longer used
+        state.pop(old, None)
     for mid, v in state["sent"].items():  # old format: just a timestamp
         if isinstance(v, str):
             state["sent"][mid] = {"at": v}
@@ -62,7 +63,6 @@ def load_state() -> dict:
 def save_state(state: dict) -> None:
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     state["sent"] = dict(sorted(state["sent"].items(), key=lambda kv: kv[1]["at"])[-400:])
-    state["warned"] = dict(sorted(state["warned"].items(), key=lambda kv: kv[1])[-100:])
     STATE_FILE.write_text(json.dumps(state, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
 
@@ -270,20 +270,6 @@ def run(now: datetime, dry_run: bool, demo: bool) -> int:
             state["reviews"][week] = now.isoformat(timespec="minutes")
             changed = True
 
-    # ---- warn once about kickoffs the cron-job.org schedule will miss
-    missed = [m for m in all_matches if not m.finished and timedelta(0) < m.kickoff - now <= WARN_AHEAD
-              and not covered(m.kickoff) and str(m.id) not in state["warned"]]
-    if missed:
-        lines = [f"{m.kickoff.astimezone(review.BERLIN):%a %d.%m. %H:%M}  {m.home_short} – {m.away_short}"
-                 for m in sorted(missed, key=lambda m: m.kickoff)]
-        text = "\n".join(["⚠️ <b>Kickoff(s) outside the timer schedule</b>", "", *lines, "",
-                          "No automatic tip for these. Start a manual run (mode run) 5–55 min before "
-                          "kickoff, or widen the cron-job.org schedule."])
-        if deliver(text, dry_run):
-            for m in missed:
-                state["warned"][str(m.id)] = now.isoformat(timespec="minutes")
-            changed = True
-
     if changed and not dry_run:
         save_state(state)
     return 0
@@ -314,6 +300,30 @@ def send_review(now: datetime, week: str | None, dry_run: bool) -> int:
     return 0 if deliver(review.build(week, all_matches, state["sent"], now), dry_run) else 1
 
 
+def run_plan(now: datetime, dry_run: bool) -> int:
+    """Send any due review, then book the cron-job.org runs for the coming days."""
+    run(now, dry_run, demo=False)
+    matches = fixtures.get_matches(now)
+    try:
+        if dry_run and not os.getenv("CRONJOB_API_KEY"):
+            res = planner.plan(matches, now, dry_run=True)
+        else:
+            res = planner.plan(matches, now, dry_run=dry_run)
+    except Exception as e:
+        print("planning failed:", e, file=sys.stderr)
+        deliver("⚠️ <b>Timer planning failed</b>\n\n" + str(e)[:300] + "\n\nTips will NOT arrive "
+                "automatically until this is fixed. Run the workflow with mode <b>plan</b> again, or "
+                "mode <b>run</b> 5–55 min before each kickoff.", dry_run)
+        return 1
+    for label, items in (("created", res.created), ("deleted", res.deleted), ("kept", res.kept)):
+        for t in items:
+            print(f"{label}: {t}")
+    print(f"cron-job.org API calls: {res.api_calls}")
+    if res.created or dry_run:
+        deliver(planner.summary(res, matches, now), dry_run)
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
@@ -321,6 +331,7 @@ def main() -> int:
     ap.add_argument("--now", help="simulate this UTC time, e.g. 2026-12-12T14:00:00Z")
     ap.add_argument("--next", action="store_true", help="simulate 20 min before the next kickoff")
     ap.add_argument("--test-message", action="store_true")
+    ap.add_argument("--plan", action="store_true", help="book the cron-job.org runs for the next days")
     ap.add_argument("--review", nargs="?", const="latest", help="send the review of a week now, e.g. 2026-W51")
     a = ap.parse_args()
     if a.test_message:
@@ -328,6 +339,8 @@ def main() -> int:
         return 0 if ok else 1
     now = (datetime.fromisoformat(a.now.replace("Z", "+00:00")) if a.now
            else datetime.now(timezone.utc))
+    if a.plan:
+        return run_plan(now, a.dry_run)
     if a.review:
         return send_review(now, None if a.review == "latest" else a.review, a.dry_run)
     if a.next:  # pretend it is 20 minutes before the next kickoff

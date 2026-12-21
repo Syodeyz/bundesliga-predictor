@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 from .fixtures import Match
 from .model import analyse, points
-from .timing import BERLIN, covered, week_key
+from .timing import BERLIN, week_key
 
 ICON = {4: "🎯", 3: "✅", 2: "☑️", 0: "❌"}
 
@@ -84,14 +84,7 @@ def build(week: str, all_matches: list[Match], sent: dict, now: datetime) -> str
     upcoming = sorted((m for m in all_matches if not m.finished and m.kickoff > now), key=lambda m: m.kickoff)
     if upcoming:
         nxt = upcoming[0].kickoff.astimezone(BERLIN)
-        lines.append("")
-        if upcoming[0].kickoff - now > timedelta(days=10):
-            lines.append(f"⏸ Break: next game {nxt:%a %d.%m. %H:%M}. You can pause the cron job until "
-                         f"{(nxt - timedelta(days=1)):%d.%m.}")
-        else:
-            soon = [m for m in upcoming if m.kickoff - now <= timedelta(days=8)]
-            bad = [m for m in soon if not covered(m.kickoff)]
-            lines.append(f"Next game {nxt:%a %d.%m. %H:%M} · "
-                         + (f"all {len(soon)} kickoffs in the next 8 days are covered by the timer ✓" if not bad
-                            else f"⚠️ {len(bad)} kickoff(s) NOT covered by the timer"))
+        gap = upcoming[0].kickoff - now
+        lines += ["", f"{'⏸ Break · ' if gap > timedelta(days=10) else ''}Next game {nxt:%a %d.%m. %H:%M}"
+                  " (the timer books itself, nothing to do)"]
     return "\n".join(lines)
