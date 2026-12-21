@@ -1,15 +1,15 @@
 name: Send Bundesliga tips
 
 on:
-  # triggered every 10 minutes by cron-job.org (mode "scheduled"); GitHub's own
-  # schedule proved unreliable for this repo, so it is not used
+  # Triggered by cron-job.org (mode "scheduled"); GitHub's own schedule proved
+  # unreliable for this repo, so it is not used.
   workflow_dispatch:
     inputs:
       mode:
-        description: "run = normal run, test = send a test message, demo = preview the next kickoff with real odds, nothing sent, scheduled = used by the external timer"
+        description: "run = tip matches in the next 55 min, test = test message, demo = preview next kickoff (nothing sent), review = send last week's review now, scheduled = used by the timer"
         default: run
         type: choice
-        options: [run, test, demo, scheduled]
+        options: [run, test, demo, review, scheduled]
 
 permissions:
   contents: write   # to commit state/sent.json (avoids double messages)
@@ -17,6 +17,11 @@ permissions:
 concurrency:
   group: tips
   cancel-in-progress: false
+
+env:
+  # Keep identical to the cron-job.org schedule (time zone Europe/Berlin).
+  # The bot warns in Telegram about kickoffs this schedule would miss.
+  CRON_SCHEDULE: "0,10,20 13-23 * * 0,2,3,5,6"
 
 jobs:
   tips:
@@ -28,12 +33,27 @@ jobs:
           fetch-depth: 0
       - name: Get latest state (another run may have just saved it)
         run: git pull --ff-only origin main
+
+      # Timer runs: a few-second check with the runner's own Python. If nothing
+      # is due, all remaining steps are skipped.
+      - name: Anything to do?
+        id: pre
+        run: |
+          if [ "${{ inputs.mode }}" = "scheduled" ]; then
+            python3 -m tipper.precheck
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/setup-python@v5
+        if: steps.pre.outputs.go == 'true'
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -r requirements.txt
+      - if: steps.pre.outputs.go == 'true'
+        run: pip install -r requirements.txt
       - name: Run
+        if: steps.pre.outputs.go == 'true'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_IDS: ${{ secrets.TELEGRAM_CHAT_IDS }}
@@ -41,13 +61,15 @@ jobs:
           CALLMEBOT_RECIPIENTS: ${{ secrets.CALLMEBOT_RECIPIENTS }}
         run: |
           case "${{ inputs.mode || 'run' }}" in
-            test) python -m tipper.main --test-message ;;
-            demo) python -m tipper.main --next --dry-run ;;
+            test)      python -m tipper.main --test-message ;;
+            demo)      python -m tipper.main --next --dry-run ;;
+            review)    python -m tipper.main --review ;;
             scheduled) python -m tipper.main ;;
-            *)    # started by hand: tip everything kicking off in the next 55 minutes
-                  LEAD_MIN=0 LEAD_MAX=55 python -m tipper.main ;;
+            *)         # started by hand: tip everything kicking off in the next 55 minutes
+                       LEAD_MIN=0 LEAD_MAX=55 python -m tipper.main ;;
           esac
       - name: Save state
+        if: steps.pre.outputs.go == 'true'
         run: |
           git config user.name "tip-bot"
           git config user.email "tip-bot@users.noreply.github.com"

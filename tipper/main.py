@@ -30,8 +30,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import fixtures, notify, odds
+from . import fixtures, notify, odds, review
 from .model import analyse
+from .timing import covered, week_key
 
 STATE_FILE = Path(__file__).resolve().parent.parent / "state" / "sent.json"
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -41,13 +42,17 @@ FALLBACK = odds.MarketOdds(0.44, 0.25, 0.31, 0.55, "⚠️ NO ODDS found, league
 MIN_GAIN = 0.03      # switch the tip only if the new one is worth this many more expected points
 SWING = 0.08         # report a 1/X/2 probability move of 8 percentage points or more
 RECHECK_GAP = timedelta(minutes=6)  # don't re-check the same match twice within this time
+REVIEW_LOOKBACK = timedelta(days=4)  # review a week only if its games ended this recently
+WARN_AHEAD = timedelta(days=8)       # warn about kickoffs the timer will miss this far ahead
 
 
 # ---------------------------------------------------------------- state
 def load_state() -> dict:
-    if not STATE_FILE.exists():
-        return {"sent": {}, "heartbeat": ""}
-    state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    state = json.loads(STATE_FILE.read_text(encoding="utf-8")) if STATE_FILE.exists() else {}
+    state.setdefault("sent", {})
+    state.setdefault("reviews", {})   # calendar week -> when the review was sent
+    state.setdefault("warned", {})    # match id -> when the "not covered" warning was sent
+    state.pop("heartbeat", None)      # no longer needed (no GitHub schedule)
     for mid, v in state["sent"].items():  # old format: just a timestamp
         if isinstance(v, str):
             state["sent"][mid] = {"at": v}
@@ -57,6 +62,7 @@ def load_state() -> dict:
 def save_state(state: dict) -> None:
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     state["sent"] = dict(sorted(state["sent"].items(), key=lambda kv: kv[1]["at"])[-400:])
+    state["warned"] = dict(sorted(state["warned"].items(), key=lambda kv: kv[1])[-100:])
     STATE_FILE.write_text(json.dumps(state, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
 
@@ -170,17 +176,12 @@ def run(now: datetime, dry_run: bool, demo: bool) -> int:
     sent = state["sent"]
     changed = False
 
-    # monthly heartbeat commit keeps the repo active
-    month = now.strftime("%Y-%m")
-    if state.get("heartbeat") != month:
-        state["heartbeat"] = month
-        changed = True
-
     def in_window(m):
         mins = (m.kickoff - now).total_seconds() / 60
         return not m.finished and lead_min <= mins <= lead_max
 
-    matches = [m for m in fixtures.get_matches(now) if in_window(m)]
+    all_matches = fixtures.get_matches(now)
+    matches = [m for m in all_matches if in_window(m)]
     new = [m for m in matches if str(m.id) not in sent]
     recheck = [m for m in matches if "tip" in sent.get(str(m.id), {})
                and now - datetime.fromisoformat(sent[str(m.id)]["checked"]) >= RECHECK_GAP]
@@ -200,7 +201,8 @@ def run(now: datetime, dry_run: bool, demo: bool) -> int:
             lines.append(first_tip_line(m, tip))
             entries[str(m.id)] = {
                 "at": now.isoformat(timespec="minutes"), "checked": now.isoformat(timespec="minutes"),
-                "tip": [tip.home_goals, tip.away_goals],
+                "tip": [tip.home_goals, tip.away_goals], "first_tip": [tip.home_goals, tip.away_goals],
+                "exp": round(tip.expected_points, 4),
                 "p": [round(tip.p_home, 4), round(tip.p_draw, 4), round(tip.p_away, 4)],
                 "fallback": mo is FALLBACK}
         text = "\n".join([header(kickoff, group[0].matchday, False), "", *lines, "", src.footer(sources)])
@@ -233,8 +235,9 @@ def run(now: datetime, dry_run: bool, demo: bool) -> int:
                         f" tip stays <b>{old_h}:{old_a}</b>")
                 entry["p"] = [round(x, 4) for x in new_p]
             if line and not line.startswith("ℹ️"):
+                entry.setdefault("first_tip", [old_h, old_a])
                 entry.update(tip=[tip.home_goals, tip.away_goals], fallback=False,
-                             p=[round(x, 4) for x in new_p])
+                             p=[round(x, 4) for x in new_p], exp=round(tip.expected_points, 4))
             groups[m.kickoff].append((m, line, entry, mo.source))
         else:
             sent[str(m.id)]["checked"] = entry["checked"]
@@ -256,9 +259,59 @@ def run(now: datetime, dry_run: bool, demo: bool) -> int:
         if not lines:
             print(f"re-check {kickoff:%H:%M}: no significant change")
 
+    # ---- weekly review once every game of a calendar week is finished
+    for week in due_reviews(all_matches, state, now):
+        week_games = [m for m in all_matches if week_key(m.kickoff) == week]
+        if not any("tip" in sent.get(str(m.id), {}) for m in week_games):
+            state["reviews"][week] = "skipped: no tips"
+            changed = True
+            continue
+        if deliver(review.build(week, all_matches, sent, now), dry_run):
+            state["reviews"][week] = now.isoformat(timespec="minutes")
+            changed = True
+
+    # ---- warn once about kickoffs the cron-job.org schedule will miss
+    missed = [m for m in all_matches if not m.finished and timedelta(0) < m.kickoff - now <= WARN_AHEAD
+              and not covered(m.kickoff) and str(m.id) not in state["warned"]]
+    if missed:
+        lines = [f"{m.kickoff.astimezone(review.BERLIN):%a %d.%m. %H:%M}  {m.home_short} – {m.away_short}"
+                 for m in sorted(missed, key=lambda m: m.kickoff)]
+        text = "\n".join(["⚠️ <b>Kickoff(s) outside the timer schedule</b>", "", *lines, "",
+                          "No automatic tip for these. Start a manual run (mode run) 5–55 min before "
+                          "kickoff, or widen the cron-job.org schedule."])
+        if deliver(text, dry_run):
+            for m in missed:
+                state["warned"][str(m.id)] = now.isoformat(timespec="minutes")
+            changed = True
+
     if changed and not dry_run:
         save_state(state)
     return 0
+
+
+def due_reviews(all_matches, state, now) -> list[str]:
+    """Calendar weeks with a recently finished game whose games are all done and not yet reviewed."""
+    recent = {week_key(m.kickoff) for m in all_matches
+              if m.finished and timedelta(0) <= now - m.kickoff <= REVIEW_LOOKBACK}
+    due = []
+    for week in sorted(recent - set(state["reviews"])):
+        games = [m for m in all_matches if week_key(m.kickoff) == week]
+        if all(m.has_result for m in games):
+            due.append(week)
+    return due
+
+
+def send_review(now: datetime, week: str | None, dry_run: bool) -> int:
+    """Send a review on demand (ignores whether it was already sent)."""
+    state = load_state()
+    all_matches = fixtures.get_matches(now)
+    if not week:  # latest week with a finished game
+        done = [m for m in all_matches if m.has_result]
+        if not done:
+            print("no finished games yet")
+            return 1
+        week = week_key(max(done, key=lambda m: m.kickoff).kickoff)
+    return 0 if deliver(review.build(week, all_matches, state["sent"], now), dry_run) else 1
 
 
 def main() -> int:
@@ -268,12 +321,15 @@ def main() -> int:
     ap.add_argument("--now", help="simulate this UTC time, e.g. 2026-12-12T14:00:00Z")
     ap.add_argument("--next", action="store_true", help="simulate 20 min before the next kickoff")
     ap.add_argument("--test-message", action="store_true")
+    ap.add_argument("--review", nargs="?", const="latest", help="send the review of a week now, e.g. 2026-W51")
     a = ap.parse_args()
     if a.test_message:
         ok = deliver("✅ Bundesliga tip bot is connected. Tips arrive ~20–30 min before each kickoff.", False)
         return 0 if ok else 1
     now = (datetime.fromisoformat(a.now.replace("Z", "+00:00")) if a.now
            else datetime.now(timezone.utc))
+    if a.review:
+        return send_review(now, None if a.review == "latest" else a.review, a.dry_run)
     if a.next:  # pretend it is 20 minutes before the next kickoff
         upcoming = [m.kickoff for m in fixtures.get_matches(now) if not m.finished and m.kickoff > now]
         if upcoming:

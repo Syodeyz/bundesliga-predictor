@@ -20,9 +20,12 @@ kickoff it re-checks the odds and sends a 🔄 UPDATE if the best tip clearly ch
 | ~29 min | First tip for each match (one message per kickoff time) |
 | ~19 and ~9 min | Fresh odds. 🔄 UPDATE only if the best tip changes and the new one is worth ≥ 0.03 more expected points, or a 1/X/2 probability moved ≥ 8 percentage points (then: "tip stays") |
 | < 5 min | Nothing more is sent |
+| After the week's last game | 📊 Weekly review (calendar week): tip vs. result and points per game, week total, expected points, the "favourite wins 2:1" comparison, effect of late updates, season total |
+| Up to 8 days ahead | ⚠️ Warning (once per game) if a kickoff falls outside the timer schedule |
 
-Runs free on GitHub Actions, started every 10 minutes by cron-job.org (GitHub's own
-scheduler was too unreliable). Odds credits: up to 6 per kickoff time, about 170–220 a month.
+Runs free on GitHub Actions, started by cron-job.org (GitHub's own scheduler was too
+unreliable). A timer run first does a few-second check and stops if nothing is due.
+Odds credits: up to 6 per kickoff time, about 170–220 a month.
 
 ## One-time setup (about 15 minutes)
 
@@ -56,13 +59,17 @@ Sign up at https://the-odds-api.com (free plan, 500 credits/month).
 ### 4. Timer (cron-job.org)
 1. GitHub → Settings → Developer settings → Fine-grained token: only this repo,
    permission **Actions: Read and write**.
-2. cron-job.org → Create cronjob, every 10 minutes, `POST` to
+2. cron-job.org → Create cronjob, time zone **Europe/Berlin**, custom schedule
+   `0,10,20 13-23 * * 0,2,3,5,6` (minutes :00/:10/:20, 13–23 h, Sun/Tue/Wed/Fri/Sat;
+   keep `CRON_SCHEDULE` in `.github/workflows/tips.yml` identical), `POST` to
    `https://api.github.com/repos/<owner>/<repo>/actions/workflows/tips.yml/dispatches`
    with headers `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`,
    `Content-Type: application/json` and body `{"ref":"main","inputs":{"mode":"scheduled"}}`.
    A test run returns status 204.
 
 A manual run (mode `run`) tips every match starting in the next 55 minutes.
+Mode `review` sends the latest week's review on demand. Pause the cron job during the
+winter and summer breaks; the review tells you when the next game is.
 
 ## Run locally
 ```
